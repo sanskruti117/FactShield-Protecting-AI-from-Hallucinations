@@ -57,9 +57,37 @@ def _check_single_pair(claim: str, premise: str) -> Dict[str, Any]:
 
     overlap_ratio = len(c_stems & p_stems) / max(1, len(c_stems))
 
-    # 1. Negation opposition check
+    # Guard against comparing distinct subjects (e.g., a UDP claim vs a TCP-only premise)
+    c_entities = extract_proper_entities(c_norm)
+    p_entities = extract_proper_entities(p_norm)
+    _GENERIC_ENTITY_SUFFIXES = {"protocol", "system", "corporation", "company", "university", "program", "layer", "network", "history", "office"}
+    if c_entities and p_entities:
+        c_primary = {e.lower() for e in c_entities}
+        has_shared_entity = any(
+            ent in p_low or any(
+                part in p_low for part in ent.split()
+                if len(part) >= 3 and part not in _GENERIC_ENTITY_SUFFIXES
+            )
+            for ent in c_primary
+        )
+        if not has_shared_entity:
+            return {
+                "verdict": "UNSUPPORTED",
+                "confidence": 0.35,
+                "reason": "Retrieved passage discusses a different entity than the claim."
+            }
+
+    # Fast exact/near-exact entailment check
     c_neg = has_negation(c_norm)
     p_neg = has_negation(p_norm)
+    if overlap_ratio >= 0.80 and c_neg == p_neg:
+        return {
+            "verdict": "SUPPORTED",
+            "confidence": 0.96,
+            "reason": f"Retrieved reference evidence directly confirms this claim: '{premise}'"
+        }
+
+    # 1. Negation opposition check
     if c_neg != p_neg and overlap_ratio >= 0.38:
         return {
             "verdict": "CONTRADICTED",
@@ -180,9 +208,9 @@ def _check_single_pair(claim: str, premise: str) -> Dict[str, Any]:
         }
 
     return {
-        "verdict": "UNCERTAIN",
-        "confidence": 0.48,
-        "reason": "Available reference material provides only partial or inconclusive context for this claim."
+        "verdict": "UNSUPPORTED",
+        "confidence": 0.38,
+        "reason": "Available reference material does not provide sufficient evidence to support this claim."
     }
 
 
@@ -217,6 +245,17 @@ def verify_nli_entailment(
 
     pair_results = [_check_single_pair(claim, p) for p in candidate_premises]
     verdicts = [r["verdict"] for r in pair_results]
+
+    # If the top-ranked retrieved passage directly entails the claim with high confidence, trust it
+    if pair_results and pair_results[0]["verdict"] == "SUPPORTED" and pair_results[0]["confidence"] >= 0.90:
+        return {
+            "nli_label": "ENTAILMENT",
+            "nli_user_label": "Evidence supports this statement",
+            "status": "SUPPORTED",
+            "user_status": "Supported",
+            "nli_confidence": pair_results[0]["confidence"],
+            "explanation": pair_results[0]["reason"]
+        }
 
     # Conflicting evidence across multiple reliable sources -> UNCERTAIN
     if "SUPPORTED" in verdicts and "CONTRADICTED" in verdicts:

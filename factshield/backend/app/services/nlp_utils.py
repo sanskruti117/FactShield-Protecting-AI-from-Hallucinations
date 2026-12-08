@@ -36,8 +36,35 @@ PERSON_NAME_STOPWORDS = {
     "August", "September", "October", "November", "December", "Monday", "Tuesday",
     "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "Patent", "Office",
     "Founded", "Invented", "Created", "Established", "Discovered", "Born",
-    "Located", "Headquartered", "Built", "Written", "Authored", "Sure", "Tell", "Explain"
+    "Located", "Headquartered", "Built", "Written", "Authored", "Sure", "Tell", "Explain",
+    "Atop", "Inside", "Under", "Over", "Using", "During", "While", "Although", "However",
+    "Because", "Since", "After", "Before", "Between", "Through", "Without"
 }
+
+ACRONYM_EXPANSIONS: Dict[str, str] = {
+    "tcp": "Transmission Control Protocol",
+    "udp": "User Datagram Protocol",
+    "http": "Hypertext Transfer Protocol",
+    "https": "HTTPS",
+    "dns": "Domain Name System",
+    "ip": "Internet Protocol",
+    "ram": "Random-access memory",
+    "rom": "Read-only memory",
+    "cpu": "Central processing unit",
+    "gpu": "Graphics processing unit",
+    "ssd": "Solid-state drive",
+    "hdd": "Hard disk drive",
+    "ai": "Artificial intelligence",
+    "ml": "Machine learning",
+    "llm": "Large language model",
+    "rag": "Retrieval-augmented generation",
+}
+
+COMPARATIVE_ATTRIBUTES = [
+    "reliable", "reliability", "faster", "fast", "speed", "secure", "security",
+    "safer", "better", "efficient", "difference", "differences", "compare",
+    "comparison", "lighter", "larger", "smaller", "cheaper", "expensive"
+]
 
 
 def normalize_text(text: str) -> str:
@@ -76,23 +103,29 @@ def extract_numbers(text: str) -> List[str]:
 
 
 def extract_chemical_formulas(text: str) -> List[str]:
-    """Extracts chemical formulas such as H2O, CO2, NaCl, CH4."""
+    """Extracts chemical formulas such as H2O, CO2, NaCl, CH4 (ignoring all-caps acronyms like TCP/UDP)."""
     norm = normalize_text(text)
     candidates = re.findall(r"\b(?:[A-Z][a-z]?\d*){2,}\b|\b[A-Z][a-z]?\d+\b", norm)
-    return [c for c in candidates if any(ch.isdigit() for ch in c) or len(c) >= 3]
+    return [
+        c for c in candidates
+        if any(ch.isdigit() for ch in c) or bool(re.match(r"^(?:[A-Z][a-z])+$", c))
+    ]
 
 
 def extract_proper_entities(text: str) -> List[str]:
-    """Extracts capitalized multi-word or single proper noun phrases."""
+    """Extracts capitalized multi-word or single proper noun phrases, stripping leading sentence stopwords."""
     if not text:
         return []
     matches = re.findall(r"\b([A-Z][a-zA-Z'\-]+(?:\s+[A-Z][a-zA-Z'\-]+){0,3})\b", text)
     entities = []
     seen = set()
     for m in matches:
-        cleaned = m.strip()
-        if cleaned in PERSON_NAME_STOPWORDS and " " not in cleaned:
+        words = m.strip().split()
+        while words and words[0] in PERSON_NAME_STOPWORDS:
+            words.pop(0)
+        if not words:
             continue
+        cleaned = " ".join(words)
         low = cleaned.lower()
         if low not in seen:
             seen.add(low)
@@ -182,12 +215,38 @@ def analyze_question_intent(question: str) -> Dict[str, Any]:
 
     proper_subjects = extract_proper_entities(q_norm)
 
+    # Detect paired/comparative topics (e.g., "TCP and UDP", "HTTP vs HTTPS")
+    paired_topics: List[str] = []
+    pair_match = re.search(
+        r"\b(?:what\s+(?:is|are)|compare|difference\s+between|explain)\s+([A-Za-z0-9\-/]+(?:\s+[A-Za-z0-9\-/]+)?)\s+(?:and|vs\.?|versus|or)\s+([A-Za-z0-9\-/]+(?:\s+[A-Za-z0-9\-/]+)?)\b",
+        q_norm,
+        flags=re.I,
+    )
+    if pair_match:
+        for grp in (pair_match.group(1).strip(), pair_match.group(2).strip()):
+            if grp and grp.lower() not in STOPWORDS:
+                paired_topics.append(grp)
+
+    # Detect comparative sub-question (e.g., "Which is more reliable?")
+    comp_attrs = [attr for attr in COMPARATIVE_ATTRIBUTES if re.search(rf"\b{re.escape(attr)}\b", q_low)]
+    has_which_question = bool(re.search(r"\bwhich\s+(?:one\s+)?(?:is|are|was|has)\b", q_low))
+    sub_questions = [sq.strip() for sq in re.split(r"(?<=[?])\s+", q_norm) if sq.strip()]
+
+    # Clean subject terms so comparative adjectives ("reliable", "more") don't pollute subject checks
+    clean_subject_terms = [t for t in subject_terms if t not in set(COMPARATIVE_ATTRIBUTES) and t not in {"more", "less", "which"}]
+    if not clean_subject_terms:
+        clean_subject_terms = subject_terms
+
     return {
         "intent": intent,
         "expected_type": expected_type,
-        "subject_terms": subject_terms,
+        "subject_terms": clean_subject_terms,
         "proper_subjects": proper_subjects,
+        "paired_topics": paired_topics,
+        "comparative_attributes": comp_attrs,
+        "has_which_question": has_which_question,
+        "sub_questions": sub_questions,
         "relation_terms": list(dict.fromkeys(relation_terms)),
         "all_keywords": q_tokens,
-        "is_multi_part": bool(re.search(r"\band\b", q_low) and any(w in q_low for w in ["who", "when", "where", "what", "why", "how"])),
+        "is_multi_part": bool(len(sub_questions) > 1 or paired_topics or (re.search(r"\band\b", q_low) and any(w in q_low for w in ["who", "when", "where", "what", "why", "how", "which"]))),
     }

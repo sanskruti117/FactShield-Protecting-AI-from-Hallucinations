@@ -2,16 +2,17 @@ import math
 import re
 import numpy as np
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from app.services.embedding_service import get_embedding, compute_similarity
-from app.services.wiki_service import search_wikipedia_passages
+from app.services.wiki_service import search_wikipedia_passages, search_wikipedia_parallel
 from app.services.nlp_utils import (
     tokenize,
     stem_basic,
     extract_proper_entities,
     extract_years,
-    extract_chemical_formulas,
     normalize_text,
+    analyze_question_intent,
+    ACRONYM_EXPANSIONS,
 )
 
 logger = logging.getLogger("factshield.rag")
@@ -66,12 +67,53 @@ STATIC_REFERENCE_CORPUS = [
         "title": "Water",
         "snippet": "Water is an inorganic compound with the chemical formula H2O, composed of two hydrogen atoms and one oxygen atom.",
         "source_reliability": 0.92
+    },
+    {
+        "sourceName": "IETF RFC 9293 / Wikipedia: Transmission Control Protocol",
+        "sourceUrl": "https://en.wikipedia.org/wiki/Transmission_Control_Protocol",
+        "title": "Transmission Control Protocol",
+        "snippet": "Transmission Control Protocol (TCP) is a connection-oriented transport layer protocol that provides reliable, ordered, and error-checked delivery of data using acknowledgments and retransmission.",
+        "source_reliability": 0.94
+    },
+    {
+        "sourceName": "IETF RFC 768 / Wikipedia: User Datagram Protocol",
+        "sourceUrl": "https://en.wikipedia.org/wiki/User_Datagram_Protocol",
+        "title": "User Datagram Protocol",
+        "snippet": "User Datagram Protocol (UDP) is a connectionless transport layer protocol that sends datagrams with minimal overhead and no guarantee of delivery, ordering, or error recovery.",
+        "source_reliability": 0.94
+    },
+    {
+        "sourceName": "RFC 9293 & RFC 768 Comparison",
+        "sourceUrl": "https://en.wikipedia.org/wiki/Transport_layer",
+        "title": "TCP vs UDP Reliability",
+        "snippet": "TCP is more reliable than UDP because TCP establishes a connection and guarantees ordered delivery via acknowledgments and retransmissions, whereas UDP is faster with lower latency but unreliable.",
+        "source_reliability": 0.94
     }
 ]
 
 TRUSTED_KNOWLEDGE_BASE = STATIC_REFERENCE_CORPUS
 
 _PRONOUN_START_RE = re.compile(r"^(he|she|it|they|this|that|the company|the organization|the device)\b", re.I)
+
+
+def expand_acronyms_in_query(query: str) -> List[str]:
+    """Expands technical acronyms and splits multi-topic queries for cleaner Wikipedia retrieval."""
+    intent_info = analyze_question_intent(query)
+    paired = intent_info.get("paired_topics", [])
+    queries: List[str] = []
+
+    if paired:
+        for topic in paired:
+            expanded = ACRONYM_EXPANSIONS.get(topic.lower(), topic)
+            queries.append(expanded)
+    else:
+        tokens = tokenize(query, remove_stopwords=True)
+        expanded_tokens = [ACRONYM_EXPANSIONS.get(t.lower(), t) for t in tokens]
+        if expanded_tokens != tokens:
+            queries.append(" ".join(expanded_tokens))
+        queries.append(query)
+
+    return queries
 
 
 def compute_bm25_scores(query: str, documents: List[str], k1: float = 1.5, b: float = 0.75) -> List[float]:
@@ -89,10 +131,8 @@ def compute_bm25_scores(query: str, documents: List[str], k1: float = 1.5, b: fl
 
     doc_tokens_list = [[stem_basic(t) for t in tokenize(doc, remove_stopwords=True)] for doc in documents]
     n_docs = len(doc_tokens_list)
-    avgdl = sum(len(d) for d in doc_tokens_list) / max(1, n_docs)
-    avgdl = max(avgdl, 1.0)
+    avgdl = max(sum(len(d) for d in doc_tokens_list) / max(1, n_docs), 1.0)
 
-    # Document frequencies
     df: Dict[str, int] = {}
     for d_toks in doc_tokens_list:
         for term in set(d_toks):
@@ -119,7 +159,6 @@ def compute_bm25_scores(query: str, documents: List[str], k1: float = 1.5, b: fl
     max_s = max(raw_scores) if raw_scores else 0.0
     if max_s <= 0:
         return [0.0] * len(documents)
-    # Scale using saturation + batch normalization so single high matches stay well-calibrated
     return [round(min(1.0, (s / max(max_s, 3.5)) * 0.85 + (0.15 if s == max_s and s > 1.0 else 0.0)), 4) for s in raw_scores]
 
 
@@ -137,7 +176,6 @@ def _build_retrieval_query(claim_text: str, query_context: str = "") -> str:
     c_tokens = set(tokenize(c_clean))
     q_tokens = set(tokenize(q_clean))
 
-    # If claim begins with a pronoun or shares no proper entity with question, include question subject
     needs_context = bool(_PRONOUN_START_RE.match(c_clean)) or len(c_tokens) < 5 or not (c_tokens & q_tokens)
     if needs_context:
         context_prefix = " ".join(q_entities) if q_entities else " ".join(tokenize(q_clean)[:4])
@@ -147,7 +185,7 @@ def _build_retrieval_query(claim_text: str, query_context: str = "") -> str:
 
 
 def _entity_alignment(claim_text: str, doc_text: str, doc_title: str = "", query_context: str = "") -> float:
-    """Measures overlap of proper entities, formulas, years, and key subject tokens."""
+    """Measures overlap of proper entities, years, and key subject tokens."""
     combined_doc = f"{doc_title} {doc_text}"
     doc_low = normalize_text(combined_doc).lower()
     doc_tokens = set(tokenize(combined_doc))
@@ -161,11 +199,9 @@ def _entity_alignment(claim_text: str, doc_text: str, doc_title: str = "", query
     if not claim_tokens:
         return 0.0
 
-    # Token coverage
     token_hits = sum(1 for t in claim_tokens if t in doc_tokens or stem_basic(t) in doc_stems)
     token_cov = token_hits / len(claim_tokens)
 
-    # Proper entity & year coverage
     claim_years = extract_years(claim_text)
     year_bonus = 0.0
     if claim_years:
@@ -182,42 +218,77 @@ def _entity_alignment(claim_text: str, doc_text: str, doc_title: str = "", query
 
 def retrieve_evidence_for_query(query_text: str, max_articles: int = 3) -> List[Dict[str, Any]]:
     """
-    Retrieves ranked evidence passages for a user question or general query
-    using hybrid BM25 + dense semantic similarity.
+    Fast multi-topic retrieval for a user question (runs parallel Wikipedia search once
+    with acronym expansion + static authoritative references).
     """
-    res = perform_dynamic_rag(query_text, query_context=query_text, max_articles=max_articles)
-    return res.get("top_evidences", [])
+    expanded_queries = expand_acronyms_in_query(query_text)
+    wiki_passages = search_wikipedia_parallel(expanded_queries, max_articles_per_query=max_articles)
+
+    combined: List[Dict[str, Any]] = []
+    seen = set()
+
+    # Check static authoritative corpus first for high-alignment baseline facts
+    for static_item in STATIC_REFERENCE_CORPUS:
+        if _entity_alignment(query_text, static_item["snippet"], static_item.get("title", ""), query_text) >= 0.25:
+            key = static_item["snippet"].lower()
+            if key not in seen:
+                seen.add(key)
+                combined.append(static_item)
+
+    for p in wiki_passages:
+        key = p["snippet"].lower()
+        if key not in seen:
+            seen.add(key)
+            combined.append(p)
+
+    return combined[:15]
 
 
-def perform_dynamic_rag(claim_text: str, query_context: str = "", max_articles: int = 3) -> Dict[str, Any]:
+def perform_dynamic_rag(
+    claim_text: str,
+    query_context: str = "",
+    max_articles: int = 2,
+    pre_fetched_passages: Optional[List[Dict[str, Any]]] = None
+) -> Dict[str, Any]:
     """
     Executes Hybrid Dynamic RAG for an individual claim:
-    1. Expands search query with original question context where appropriate.
-    2. Queries Wikipedia REST/MediaWiki API + static authoritative corpus.
-    3. Scores candidates using BM25 lexical retrieval + Dense semantic embeddings (FAISS/cosine) + Entity alignment.
-    4. Filters out irrelevant documents and preserves source URLs and top evidence references.
+    1. Reuses pre-fetched question passages when aligned (for speed), fetching fresh Wikipedia
+       evidence only when needed.
+    2. Scores candidates using BM25 lexical retrieval + Dense semantic embeddings (FAISS/cosine) + Entity alignment.
+    3. Rejects irrelevant documents and preserves source URLs and top evidence references.
     """
     retrieval_query = _build_retrieval_query(claim_text, query_context)
-    dynamic_passages = search_wikipedia_passages(retrieval_query, max_articles=max_articles)
+    dynamic_passages: List[Dict[str, Any]] = []
+    seen_corpus = set()
 
-    # Also query with explicit subject from question if claim used pronouns or missed key subject
-    if query_context and retrieval_query != normalize_text(claim_text):
-        q_passages = search_wikipedia_passages(query_context, max_articles=2)
-        seen_snips = {p["snippet"].lower() for p in dynamic_passages}
-        for p in q_passages:
-            if p["snippet"].lower() not in seen_snips:
+    # Reuse pre-fetched passages if they already cover key claim tokens
+    if pre_fetched_passages:
+        for p in pre_fetched_passages:
+            key = p["snippet"].lower()
+            if key not in seen_corpus:
                 dynamic_passages.append(p)
-                seen_snips.add(p["snippet"].lower())
+                seen_corpus.add(key)
 
-    # Merge matching static authoritative entries into candidate pool without duplicates
+    has_strong_prefetched = any(
+        _entity_alignment(claim_text, p["snippet"], p.get("title", ""), query_context) >= 0.45
+        for p in dynamic_passages
+    )
+
+    if not has_strong_prefetched:
+        fetched = search_wikipedia_passages(retrieval_query, max_articles=max_articles)
+        for p in fetched:
+            key = p["snippet"].lower()
+            if key not in seen_corpus:
+                dynamic_passages.append(p)
+                seen_corpus.add(key)
+
     corpus: List[Dict[str, Any]] = list(dynamic_passages)
-    seen_corpus = {p["snippet"].lower() for p in corpus}
     for static_item in STATIC_REFERENCE_CORPUS:
-        if static_item["snippet"].lower() not in seen_corpus:
-            # Include static corpus items only if they have minimal lexical relevance or dynamic was empty
-            if not dynamic_passages or _entity_alignment(retrieval_query, static_item["snippet"], static_item.get("title", ""), query_context) >= 0.20:
+        key = static_item["snippet"].lower()
+        if key not in seen_corpus:
+            if not dynamic_passages or _entity_alignment(retrieval_query, static_item["snippet"], static_item.get("title", ""), query_context) >= 0.22:
                 corpus.append(static_item)
-                seen_corpus.add(static_item["snippet"].lower())
+                seen_corpus.add(key)
 
     if not corpus:
         return {
@@ -234,11 +305,8 @@ def perform_dynamic_rag(claim_text: str, query_context: str = "", max_articles: 
         }
 
     doc_texts = [item["snippet"] for item in corpus]
-
-    # 1. BM25 Lexical Retrieval Scores (against claim + resolved subject)
     bm25_scores = compute_bm25_scores(retrieval_query, doc_texts)
 
-    # 2. Dense Semantic Retrieval (FAISS IndexFlatIP when installed, else cosine similarity)
     passage_embeddings = [get_embedding(text) for text in doc_texts]
     claim_emb = get_embedding(retrieval_query)
     semantic_scores = [0.0] * len(corpus)
@@ -264,18 +332,14 @@ def perform_dynamic_rag(claim_text: str, query_context: str = "", max_articles: 
         for idx in range(len(corpus)):
             semantic_scores[idx] = compute_similarity(claim_emb, passage_embeddings[idx])
 
-    # 3. Hybrid Re-ranking with Entity Alignment & Irrelevant Document Filtering
     ranked_candidates = []
     for idx, item in enumerate(corpus):
         sem = round(float(semantic_scores[idx]), 4)
         bm25 = round(float(bm25_scores[idx]), 4)
         ent_align = _entity_alignment(claim_text, item["snippet"], item.get("title", ""), query_context)
-
-        # Hybrid weighted score
         hybrid = round((0.40 * sem) + (0.40 * bm25) + (0.20 * ent_align), 4)
 
-        # Reject irrelevant documents where neither entity alignment nor lexical+semantic match is meaningful
-        is_relevant_doc = (ent_align >= 0.25 and (sem >= 0.22 or bm25 >= 0.20)) or (hybrid >= 0.42 and ent_align >= 0.18)
+        is_relevant_doc = (ent_align >= 0.28 and (sem >= 0.24 or bm25 >= 0.22)) or (hybrid >= 0.45 and ent_align >= 0.20)
         ranked_candidates.append({
             **item,
             "similarity": round(sem, 2),
