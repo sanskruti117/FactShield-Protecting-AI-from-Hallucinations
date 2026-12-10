@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Shield, Mail, Lock, LogIn, Sparkles, CheckCircle } from 'lucide-react';
+import { Shield, Mail, Lock, LogIn, Sparkles } from 'lucide-react';
 
 export default function Login() {
   const [email, setEmail] = useState('demo@factshield.ai');
@@ -28,25 +28,27 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-[75vh] flex items-center justify-center py-10 px-4">
-      <div className="glass-panel w-full max-w-md p-8 rounded-3xl border border-slate-800 space-y-6 shadow-2xl">
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-blue-600/20 border border-blue-500/30 mx-auto flex items-center justify-center text-blue-400">
-            <Shield className="w-7 h-7" />
+    <div className="min-h-screen flex items-center justify-center pt-20 pb-12 px-4">
+      <div className="glass-panel w-full max-w-md p-8 rounded-3xl border border-slate-800 space-y-6 shadow-glow-blue">
+        <div className="text-center space-y-2.5">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600/30 to-indigo-600/20 border border-blue-500/40 mx-auto flex items-center justify-center text-blue-400 shadow-glow-sm">
+            <Shield className="w-6 h-6" />
           </div>
-          <h1 className="text-2xl font-bold text-white">Sign In to FactShield</h1>
-          <p className="text-xs text-slate-400">Access response verification, analytics, and audit logs</p>
+          <h1 className="text-2xl font-extrabold text-white tracking-tight">Sign In to FactShield</h1>
+          <p className="text-xs text-slate-400">
+            Access response verification, analytics, and audit logs
+          </p>
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">
+          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
               Email Address
             </label>
             <div className="relative">
@@ -56,14 +58,14 @@ export default function Login() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@company.com"
-                className="w-full pl-10 pr-4 py-3 bg-slate-900/90 border border-slate-700/80 rounded-xl text-slate-100 text-sm focus:outline-none focus:border-blue-500"
+                className="w-full pl-10 pr-4 py-3 bg-navy-950/90 border border-slate-700/80 rounded-xl text-slate-100 text-sm focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
                 required
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
               Password
             </label>
             <div className="relative">
@@ -73,7 +75,7 @@ export default function Login() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full pl-10 pr-4 py-3 bg-slate-900/90 border border-slate-700/80 rounded-xl text-slate-100 text-sm focus:outline-none focus:border-blue-500"
+                className="w-full pl-10 pr-4 py-3 bg-navy-950/90 border border-slate-700/80 rounded-xl text-slate-100 text-sm focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-all"
                 required
               />
             </div>
@@ -82,19 +84,22 @@ export default function Login() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-xl shadow-lg shadow-blue-500/20 text-sm flex items-center justify-center space-x-2 transition-all"
+            className="w-full py-3.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-xl shadow-glow-sm text-sm flex items-center justify-center space-x-2 transition-all disabled:opacity-60"
           >
             <LogIn className="w-4 h-4" />
             <span>{loading ? 'Authenticating...' : 'Sign In'}</span>
           </button>
         </form>
 
-        <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 text-[11px] text-slate-400 text-center space-y-1">
-          <p className="font-semibold text-slate-300">Demo Credentials Pre-Filled</p>
-          <p>Click "Sign In" to enter with demo account permissions.</p>
+        <div className="p-3.5 rounded-xl bg-navy-950/80 border border-slate-800 text-[11px] text-slate-400 text-center space-y-1">
+          <p className="font-semibold text-blue-300 flex items-center justify-center space-x-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Demo Credentials Pre-Filled</span>
+          </p>
+          <p>Click "Sign In" to enter with demo researcher permissions.</p>
         </div>
 
-        <div className="text-center text-xs text-slate-400 pt-2 border-t border-slate-800">
+        <div className="text-center text-xs text-slate-400 pt-3 border-t border-slate-800">
           Don't have an account?{' '}
           <Link to="/register" className="text-blue-400 font-semibold hover:underline">
             Register here
