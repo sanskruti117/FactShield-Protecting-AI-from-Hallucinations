@@ -1,0 +1,64 @@
+{
+  "total_samples": 7,
+  "correct_predictions": 6,
+  "accuracy_percentage": 85.71,
+  "avg_verification_time_sec": 3.955,
+  "details": [
+    {
+      "id": 1,
+      "input": "What is a smartphone?",
+      "expected": "SUPPORTED",
+      "actual": "SUPPORTED",
+      "is_correct": true,
+      "latency_sec": 5.412
+    },
+    {
+      "id": 2,
+      "input": "What is quantum computing?",
+      "expected": "SUPPORTED",
+      "actual": "SUPPORTED",
+      "is_correct": true,
+      "latency_sec": 5.55
+    },
+    {
+      "id": 3,
+      "input": "Explain photosynthesis.",
+      "expected": "SUPPORTED",
+      "actual": "SUPPORTED",
+      "is_correct": true,
+      "latency_sec": 5.543
+    },
+    {
+      "id": 4,
+      "input": "Who was Albert Einstein?",
+      "expected": "SUPPORTED",
+      "actual": "SUPPORTED",
+      "is_correct": true,
+      "latency_sec": 6.681
+    },
+    {
+      "id": 5,
+      "input": "Humans landed astronaut crews on Mars during Apollo 18 in 1974.",
+      "expected": "CONTRADICTED",
+      "actual": "UNCERTAIN",
+      "is_correct": false,
+      "latency_sec": 1.913
+    },
+    {
+      "id": 6,
+      "input": "The capital of Australia is Sydney.",
+      "expected": "CONTRADICTED",
+      "actual": "CONTRADICTED",
+      "is_correct": true,
+      "latency_sec": 1.908
+    },
+    {
+      "id": 7,
+      "input": "Xenon-based hyper-thrusters power subterranean trains in Atlantis.",
+      "expected": "UNCERTAIN",
+      "actual": "UNCERTAIN",
+      "is_correct": true,
+      "latency_sec": 0.681
+    }
+  ]
+}
